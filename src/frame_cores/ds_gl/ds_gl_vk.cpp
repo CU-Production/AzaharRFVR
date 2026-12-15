@@ -7,7 +7,6 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
-#include "common/frame_test_switches.h"
 #include <cstring>
 #include <functional>
 #include <map>
@@ -21,7 +20,9 @@
 #include <SPIRV/GlslangToSpv.h>
 #include <glslang/Public/ShaderLang.h>
 
+#include "common/frame_test_switches.h"
 #include "ds_gl_decl.h"
+#include "ds_gl_sprite_tests.h"
 #include "ds_gl_state.h"
 #include "ds_gl_vk.h"
 
@@ -68,55 +69,7 @@ struct Buf {
     VkBuffer snap_buffer = VK_NULL_HANDLE;
     VkDeviceSize snap_offset = 0;
     void* mapped_for = nullptr;
-    // The copy with each vertex on a 4 byte step (PaddedSnapshot), for vertex data `pad_from`
-    // bytes apart.
-    u32 pad_from = 0;
-    u64 pad_version = 0;
-    u64 pad_batch = 0;
-    VkBuffer pad_buffer = VK_NULL_HANDLE;
-    VkDeviceSize pad_offset = 0;
 };
-
-} // namespace
-
-u32 PaddedStride(u32 stride) {
-    return (stride + 3u) & ~3u;
-}
-
-size_t PaddedSize(size_t bytes, u32 stride) {
-    return stride == 0 ? 0 : (bytes + stride - 1) / stride * PaddedStride(stride);
-}
-
-bool UnflattenIndex(std::string& vs, std::string& fs) {
-    static constexpr std::string_view out_decl = "flat out int fSpriteIndex;";
-    static constexpr std::string_view in_decl = "flat in int fSpriteIndex;";
-    const size_t out_at = vs.find(out_decl);
-    const size_t in_at = fs.find(in_decl);
-    if (out_at == std::string::npos || in_at == std::string::npos) {
-        return false;
-    }
-    vs.replace(out_at, out_decl.size(),
-               "smooth out float dsgl_SpriteIndex;\nint fSpriteIndex;");
-    fs.replace(in_at, in_decl.size(),
-               "smooth in float dsgl_SpriteIndex;\n"
-               "#define fSpriteIndex int(dsgl_SpriteIndex + 0.5)");
-    return true;
-}
-
-void PadVertices(const u8* from, size_t bytes, u32 stride, u8* to) {
-    if (stride == 0) {
-        return;
-    }
-    const u32 padded = PaddedStride(stride);
-    const size_t n = (bytes + stride - 1) / stride;
-    std::memset(to, 0, n * padded);
-    for (size_t v = 0; v < n; v++) {
-        const size_t at = v * stride;
-        std::memcpy(to + v * padded, from + at, std::min<size_t>(stride, bytes - at));
-    }
-}
-
-namespace {
 
 struct Tex {
     GLenum target = 0;
@@ -193,6 +146,7 @@ struct Program {
     std::vector<u8> defaults;
     Buf defaults_buf;
     std::array<int, kAttrs> input_kind{}; ///< 0 none, 1 float, 2 int, 3 uint
+    int scale_offset = -1;                ///< kSpriteScale's, in `defaults`
     VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
 };
@@ -411,10 +365,9 @@ public:
     Device d;
     Stats stats;
     bool healthy = true;
+    static inline bool position_sprites = true; ///< ds_gl_sprites.h
     VkPhysicalDeviceMemoryProperties memprops{};
     VkPhysicalDeviceProperties props{};
-    static inline bool unflatten_index = true; ///< UnflattenIndex done
-    bool pad_vertices = true; ///< vertex data off 4 byte steps copied onto them (PaddedStride)
     VkCommandPool pool = VK_NULL_HANDLE;
     VkFormat ds_format = VK_FORMAT_D24_UNORM_S8_UINT;
 
@@ -482,18 +435,20 @@ public:
         VKD.vkGetPhysicalDeviceMemoryProperties(d.physical, &memprops);
         VKD.vkGetPhysicalDeviceProperties(d.physical, &props);
         {
-            // A test switch (test-switches.txt too), read again at each DS game's start.
-            const auto sw = Common::FrameTestSwitches::Value("AZAHARFRAME_DS_GL_PAD_VERTICES");
-            pad_vertices = !(sw && !sw->empty() && (*sw)[0] == '0');
-            const auto flat = Common::FrameTestSwitches::Value("AZAHARFRAME_DS_GL_FLAT_INDEX");
-            unflatten_index = !(flat && !flat->empty() && (*flat)[0] == '1');
+            // A test switch, read again each time a DS game goes over 1x
+            const auto own = Common::FrameTestSwitches::Value("AZAHARFRAME_DS_GL_SPRITES");
+#ifndef AZAHARVR_QUEST // there the menu alone picks (nds_resolution.cpp)
+            if (own && !own->empty()) {
+                g_sprite_test = std::atoi(own->c_str());
+            }
+#endif
+            position_sprites = g_sprite_test != kSpritesOwn;
             const u32 dv = props.driverVersion;
-            Log(1, "device %s, Vulkan %u.%u.%u, driver 0x%08x (%u.%u.%u); vertices on 4 byte "
-                   "steps: %s; sprite index: %s",
+            Log(1, "device %s, Vulkan %u.%u.%u, driver 0x%08x (%u.%u.%u); sprites: test %d",
                 props.deviceName, VK_API_VERSION_MAJOR(props.apiVersion),
                 VK_API_VERSION_MINOR(props.apiVersion), VK_API_VERSION_PATCH(props.apiVersion), dv,
-                dv >> 22, (dv >> 12) & 0x3FF, dv & 0xFFF, pad_vertices ? "on" : "off",
-                unflatten_index ? "float" : "flat");
+                dv >> 22, (dv >> 12) & 0x3FF, dv & 0xFFF,
+                g_sprite_test);
         }
         VkPhysicalDeviceFeatures feats{};
         VKD.vkGetPhysicalDeviceFeatures(d.physical, &feats);
@@ -748,24 +703,6 @@ public:
         }
         b.snap_version = b.version;
         b.snap_batch = batch_serial;
-    }
-
-    /// Vertex data `stride` bytes apart, copied for the GPU with each vertex PaddedStride(stride)
-    /// bytes apart (the gap zeroed).
-    void PaddedSnapshot(Buf& b, u32 stride) {
-        if (b.pad_from == stride && b.pad_version == b.version && b.pad_batch == batch_serial) {
-            return;
-        }
-        const size_t need = PaddedSize(b.data.size(), stride);
-        const VkDeviceSize size = std::max<VkDeviceSize>(need, 16);
-        u8* p = Stream(size, b.pad_buffer, b.pad_offset);
-        if (healthy) {
-            std::memset(p, 0, size);
-            PadVertices(b.data.data(), b.data.size(), stride, p);
-        }
-        b.pad_from = stride;
-        b.pad_version = b.version;
-        b.pad_batch = batch_serial;
     }
 
     void Later(std::function<void()> f) {
@@ -1261,7 +1198,7 @@ public:
     }
 
     static void Dialect(std::string& vs, std::string& fs) {
-        const bool index = unflatten_index && UnflattenIndex(vs, fs);
+        SpritesForTest(vs, fs, g_sprite_test);
         // layout(location=) came with 330, which has all of 140's core
         for (std::string* src : {&vs, &fs}) {
             const size_t at = src->find("#version 140");
@@ -1272,9 +1209,7 @@ public:
         // OpenGL's depth is -w..w, Vulkan's 0..w
         const size_t eol = vs.find('\n') + 1;
         vs = vs.substr(0, eol) + "#define main dsgl_main\n" + vs.substr(eol) +
-             "\n#undef main\nvoid main() { dsgl_main(); " +
-             (index ? "dsgl_SpriteIndex = float(fSpriteIndex); " : "") +
-             "gl_Position.z = (gl_Position.z + "
+             "\n#undef main\nvoid main() { dsgl_main(); gl_Position.z = (gl_Position.z + "
              "gl_Position.w) * 0.5; }\n";
     }
 
@@ -1310,6 +1245,12 @@ public:
         p.input_kind = c.input_kind;
         p.defaults.assign(c.defaults, 0);
         p.defaults_buf.data = p.defaults;
+        p.scale_offset = -1;
+        for (const auto& u : p.uniforms) {
+            if (!u.sampler && u.name == kSpriteScale) {
+                p.scale_offset = static_cast<int>(u.offset);
+            }
+        }
         return Make(p, c);
     }
 
@@ -1788,6 +1729,12 @@ public:
             Buf* buf = nullptr;
             if (b.is_default) {
                 buf = &p.defaults_buf;
+                const float scale = static_cast<float>(st.viewport[2]) / 256.0f;
+                if (p.scale_offset >= 0 &&
+                    std::memcmp(buf->data.data() + p.scale_offset, &scale, sizeof(scale)) != 0) {
+                    std::memcpy(buf->data.data() + p.scale_offset, &scale, sizeof(scale));
+                    buf->version++;
+                }
             } else {
                 auto bi = bufs.find(st.ubo_points[b.point % kUboPoints]);
                 if (bi != bufs.end()) {
@@ -1808,7 +1755,6 @@ public:
         VkBuffer vbufs[kAttrs];
         VkDeviceSize voffs[kAttrs];
         bool vhas[kAttrs] = {};
-        Vao drawn = vao; // as the GPU reads it: vertex steps of 4 bytes
         for (u32 i = 0; i < kAttrs; i++) {
             if (!p.input_kind[i] || !vao.attr[i].enabled) {
                 continue;
@@ -1817,17 +1763,9 @@ public:
             if (bi == bufs.end()) {
                 return;
             }
-            const u32 stride = vao.attr[i].stride;
-            if (stride % 4 != 0 && pad_vertices) {
-                PaddedSnapshot(bi->second, stride);
-                drawn.attr[i].stride = PaddedStride(stride);
-                vbufs[i] = bi->second.pad_buffer;
-                voffs[i] = bi->second.pad_offset;
-            } else {
-                Snapshot(bi->second);
-                vbufs[i] = bi->second.snap_buffer;
-                voffs[i] = bi->second.snap_offset;
-            }
+            Snapshot(bi->second);
+            vbufs[i] = bi->second.snap_buffer;
+            voffs[i] = bi->second.snap_offset;
             vhas[i] = true;
         }
         Buf* ibuf = nullptr;
@@ -1842,7 +1780,7 @@ public:
         if (!healthy || !BeginPass(t)) {
             return;
         }
-        const VkPipeline pipeline = PipelineFor(p, drawn, t, mode, depth_on, stencil_on);
+        const VkPipeline pipeline = PipelineFor(p, vao, t, mode, depth_on, stencil_on);
         const VkDescriptorSet set = AllocSet(p.set_layout);
         if (!pipeline || !set || !healthy) {
             return;

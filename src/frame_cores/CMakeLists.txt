@@ -15,6 +15,8 @@ add_library(frame_cores STATIC EXCLUDE_FROM_ALL
     core_backend.h
     ds_gl/ds_gl.h
     ds_gl/ds_gl_decl.h
+    ds_gl/ds_gl_sprites.cpp
+    ds_gl/ds_gl_sprites.h
     ds_gl/ds_gl_state.h
     ds_gl/ds_gl_vk.cpp
     ds_gl/ds_gl_vk.h

@@ -26,6 +26,7 @@
 #include "core/autosave.h"
 #include "core/frontend/alt_screens.h"
 #include "frame_cores/alt_core_host.h"
+#include "frame_cores/ds_gl/ds_gl_sprites.h"
 #include "frame_cores/ds_gl/ds_gl_state.h"
 #include "frame_cores/nds_core.h"
 #include "frame_cores/nds_gl_edge.h"
@@ -1235,64 +1236,44 @@ TEST_CASE("DS resolution: a game's setting, its states and its sizes", "[frame_c
     host.Stop();
 }
 
-TEST_CASE("DS resolution: sprite vertices are read on 4 byte steps", "[frame_cores]") {
-    // melonDS's sprite vertices: 2 positions, 1 index (6 bytes) and 2 positions, 2 texture
-    // coordinates, 1 index (10 bytes), all 16 bit. Every other one starts 2 bytes off a 4 byte
-    // boundary, which the XR Elite's driver reads wrong; each is copied to its own 4 byte step.
-    CHECK(DsGl::PaddedStride(6) == 8);
-    CHECK(DsGl::PaddedStride(10) == 12);
-    CHECK(DsGl::PaddedStride(8) == 8);
-    CHECK(DsGl::PaddedStride(28) == 28);
+TEST_CASE("DS resolution: sprites are drawn by where the pixel is", "[frame_cores]") {
+    const auto has = [](const std::string& source, const char* text) {
+        return source.find(text) != std::string::npos;
+    };
+    std::string log;
 
-    for (const uint32_t stride : {6u, 10u}) {
-        const uint32_t padded = DsGl::PaddedStride(stride);
-        const std::size_t vertices = 7;
-        std::vector<int16_t> shorts(vertices * stride / 2);
-        for (std::size_t i = 0; i < shorts.size(); i++) {
-            shorts[i] = static_cast<int16_t>(1000 - static_cast<int>(i) * 37);
-        }
-        const auto* from = reinterpret_cast<const uint8_t*>(shorts.data());
-        const std::size_t bytes = shorts.size() * 2;
-        REQUIRE(DsGl::PaddedSize(bytes, stride) == vertices * padded);
-        std::vector<uint8_t> to(DsGl::PaddedSize(bytes, stride), 0xAB);
-        DsGl::PadVertices(from, bytes, stride, to.data());
-        for (std::size_t v = 0; v < vertices; v++) {
-            // the same attribute offsets read the same values
-            CHECK(std::memcmp(to.data() + v * padded, from + v * stride, stride) == 0);
-            for (uint32_t gap = stride; gap < padded; gap++) {
-                CHECK(to[v * padded + gap] == 0);
-            }
-            CHECK((v * padded) % 4 == 0);
-        }
+    // The atlas: nothing comes from the vertices
+    std::string atlas{k2DSpritePreFS};
+    REQUIRE(DsGl::PositionSpriteAtlas(atlas));
+    CHECK_FALSE(has(atlas, "smooth in"));
+    CHECK_FALSE(has(atlas, "flat in"));
+    const bool atlas_compiles = DsGl::Compiles(k2DSpritePreVS, atlas, log);
+    INFO(log);
+    CHECK(atlas_compiles);
+
+    // To the screen: the sprite's number alone does
+    std::string draw_vertex{k2DSpriteVS}, draw{k2DSpriteFS};
+    REQUIRE(DsGl::PositionSprites(draw_vertex, draw));
+    CHECK_FALSE(has(draw_vertex, "fTexcoord"));
+    CHECK_FALSE(has(draw_vertex, "bvec2")); // the flip is a number, no choice by bool
+    CHECK_FALSE(has(draw_vertex, "mix("));
+    CHECK_FALSE(has(draw, "bvec2"));
+    CHECK_FALSE(has(draw, "smooth in"));
+    CHECK_FALSE(has(draw, "fTexcoord"));
+    CHECK_FALSE(has(draw, "Rotscale != -1"));
+    CHECK(has(draw, DsGl::kSpriteScale));
+    const bool draw_compiles = DsGl::Compiles(draw_vertex, draw, log);
+    INFO(log);
+    CHECK(draw_compiles);
+
+    // Each once, and the other shaders not at all
+    for (const std::string& source : {atlas, draw, std::string{k2DCompositorFS},
+                                      std::string{k3DRenderFS}, std::string{kFinalPassFS}}) {
+        std::string same = source;
+        CHECK_FALSE(DsGl::PositionSpriteAtlas(same));
+        std::string vertex{k2DSpriteVS};
+        CHECK_FALSE(DsGl::PositionSprites(vertex, same));
+        CHECK(vertex == k2DSpriteVS);
+        CHECK(same == source);
     }
-
-    // A last, partial vertex goes as far as it goes.
-    const uint8_t part[8] = {1, 2, 3, 4, 5, 6, 7, 8};
-    REQUIRE(DsGl::PaddedSize(8, 6) == 16);
-    std::vector<uint8_t> to(16, 0xAB);
-    DsGl::PadVertices(part, 8, 6, to.data());
-    const uint8_t want[16] = {1, 2, 3, 4, 5, 6, 0, 0, 7, 8, 0, 0, 0, 0, 0, 0};
-    CHECK(std::memcmp(to.data(), want, 16) == 0);
-}
-
-TEST_CASE("DS resolution: the sprite number is not flat beside the coordinate", "[frame_cores]") {
-    for (const auto& [vertex, fragment] : {std::pair{k2DSpritePreVS, k2DSpritePreFS},
-                                           std::pair{k2DSpriteVS, k2DSpriteFS}}) {
-        std::string vs{vertex}, fs_{fragment};
-        REQUIRE(vs.find("flat out") != std::string::npos);
-        REQUIRE(DsGl::UnflattenIndex(vs, fs_));
-        CHECK(vs.find("flat ") == std::string::npos);
-        CHECK(fs_.find("flat ") == std::string::npos);
-        CHECK(vs.find("smooth out vec2 fTexcoord;") != std::string::npos);
-        // as it is drawn with, the number written
-        std::string log;
-        const bool compiles = DsGl::Compiles(vertex, fragment, log);
-        INFO(log);
-        CHECK(compiles);
-    }
-    // nothing else has one
-    std::string vs{k2DCompositorVS}, fs_{k2DCompositorFS};
-    CHECK_FALSE(DsGl::UnflattenIndex(vs, fs_));
-    CHECK(vs == k2DCompositorVS);
-    CHECK(fs_ == k2DCompositorFS);
 }

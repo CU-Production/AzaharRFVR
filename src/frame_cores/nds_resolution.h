@@ -162,6 +162,7 @@ private:
     NdsSoftMaker soft;
     NdsHires* hires = nullptr; ///< the console's renderer
     uint32_t wanted = 1;
+    uint32_t sprite_test = 2; ///< TEST BUILD ONLY
     uint32_t ceiling = 1;
     uint32_t scale = 1;
     bool failed = false;
