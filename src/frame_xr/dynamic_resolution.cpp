@@ -313,14 +313,16 @@ void Controller::StepDone(bool down, int from_factor, double from_cost) {
     measure_n = 0;
 }
 
-/// A step down from `level`: whether it was a step up that could not be held, which then waits.
-bool Controller::FailedUp(int level) {
+/// A step down from `level`, at `factor`: whether it was a step up that could not be held, which
+/// then waits.
+bool Controller::FailedUp(int level, int factor) {
     if (now - last_up > kFailWindow) {
         return false;
     }
     // The step up to this level could not be held: wait before trying it again,
     // longer each time (AzaharFrame fixd), and after kFailsForGame not again in this
-    // game.
+    // game. A DS game's from 1x to 2x not again at once (Second::ds).
+    failed[level] = ds && factor == 2 ? kFailsForGame - 1 : failed[level];
     failed[level]++;
     blocked_until[level] = failed[level] >= kFailsForGame
                                ? 1e18
@@ -363,7 +365,7 @@ bool Controller::JudgeFast(const Second& s, int factor, int max_drop) {
     if ((!jump && pressed < FastRules::kPressedSeconds) || level >= max_drop) {
         return true;
     }
-    if (!FailedUp(level)) {
+    if (!FailedUp(level, factor)) {
         blocked_until[level] = std::max(blocked_until[level], now + kRetryWait);
     }
     drop = std::min(max_drop, level + (jump ? std::max(1, factor - HalfFactor(factor)) : 1));
@@ -430,6 +432,7 @@ int Controller::Judge(const Second& second, int max_drop, int min_drop) {
     last_fast = Fast::None;
     last_xr = false; // AzaharFrame frameblack
     now += std::max(0.0, s.seconds);
+    ds = s.ds;
     max_drop = std::clamp(max_drop, 0, kMaxSteps - 1);
     drop = std::min(drop, max_drop);
     if (!s.live) {
@@ -483,7 +486,7 @@ int Controller::Judge(const Second& second, int max_drop, int min_drop) {
     xr_n = std::min(xr_n + 1, XrRules::kWindow);
     if (XrPressed() >= XrRules::kDownSeconds && Drop() < max_drop) {
         const int level = Drop();
-        if (!FailedUp(level)) {
+        if (!FailedUp(level, factor)) {
             blocked_until[level] = std::max(blocked_until[level], now + kRetryWait);
         }
         drop = level + 1;
@@ -527,7 +530,7 @@ int Controller::Judge(const Second& second, int max_drop, int min_drop) {
         const bool by_symptoms = symptom_bad >= BfiRules::kDownAfter;
         if ((++bad >= kDownAfter || by_symptoms) && Drop() < max_drop) {
             const int level = Drop(); // the level it leaves (bfidr: with the ceiling)
-            FailedUp(level);
+            FailedUp(level, factor);
             const double cost = run_sum / run_n;
             drop = level + 1;
             bad = 0;
@@ -575,6 +578,14 @@ void Controller::Start(int steps, bool same_game) { // AzaharFrame fixd
         std::copy(std::begin(down_ratio), std::end(down_ratio), fresh.down_ratio);
         std::copy(&costs[0][0], &costs[0][0] + (kMaxSteps + 1) * kCostKeep, &fresh.costs[0][0]);
         std::copy(std::begin(cost_n), std::end(cost_n), fresh.cost_n);
+        // A DS game's level not to be tried again in it (FailedUp) stays so after a Load.
+        for (int level = 0; level < kMaxSteps; level++) {
+            if (ds && failed[level] >= kFailsForGame) {
+                fresh.failed[level] = failed[level];
+                fresh.blocked_until[level] = blocked_until[level];
+            }
+        }
+        fresh.ds = ds;
         *this = fresh;
     } else {
         Reset();
@@ -608,7 +619,7 @@ std::string FormatStore(const LevelList& levels) {
     for (const auto& [key, factor] : sorted) {
         if (key.first != 0 && factor >= 1) {
             static constexpr const char* kWords[8] = {"",    " bfi",   " 60",   " bfi60", // kiuhs3a
-                                                     " 3d", " bfi3d", " 603d", " bfi603d"};
+                                                     " d",  " bfid",  " 60d",  " bfi60d"};
             char line[48];
             std::snprintf(line, sizeof(line), "%016" PRIX64 " %d%s\n", key.first, factor,
                           kWords[key.second & 7]);
@@ -630,9 +641,9 @@ LevelList ParseStore(const std::string& text) {
         const int n = std::sscanf(line.c_str(), "%16[0-9A-Fa-f] %d %7s %c", hex, &factor, word,
                                   &extra);
         std::string_view mode = n == 3 ? std::string_view(word) : std::string_view();
-        const bool depth = mode.ends_with("3d");
+        const bool depth = mode.ends_with('d') && !mode.ends_with("3d"); // not the old ones
         if (depth) {
-            mode.remove_suffix(2);
+            mode.remove_suffix(1);
         }
         const bool bfi = mode == "bfi" || mode == "bfi60";
         const bool sixty = mode == "60" || mode == "bfi60"; // AzaharFrame kiuhs3a

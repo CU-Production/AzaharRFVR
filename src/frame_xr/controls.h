@@ -106,8 +106,9 @@ public:
         visuals.SetOccluders(std::move(occluders));
     }
     /// AzaharFrame projscreen (vis/proj_screen.h), app.cpp: before Frame; after the screens.
-    void SetScreensInProjection(bool on, float scale) {
-        visuals.SetScreensInProjection(on, scale);
+    /// `diorama`, `frame_gen`: the projection path was chosen for the 3D Diorama, Frame Generation.
+    void SetScreensInProjection(bool on, float scale, bool diorama, bool frame_gen) {
+        visuals.SetScreensInProjection(on, scale, diorama, frame_gen);
         in_projection = on; // AzaharFrame kiucam
     }
     /// AzaharFrame kiucam, app.cpp: the fade round a camera switch in Angel's Aim, 1 to 0.

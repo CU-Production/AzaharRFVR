@@ -9867,7 +9867,11 @@ void GMainWindow::mouseReleaseEvent([[maybe_unused]] QMouseEvent* event) {
     OnMouseActivity();
 }
 
-void GMainWindow::showEvent([[maybe_unused]] QShowEvent* event) {
+void GMainWindow::showEvent(QShowEvent* event) {
+    // AzaharVR: a window restored from minimized gets one too (spontaneous), and each one scans
+    // the folders again; logged, to see how often that happens around a PC VR freeze
+    LOG_INFO(Frontend, "main window shown ({}): the game list is scanned again",
+             event->spontaneous() ? "by the system" : "by Azahar");
     game_list->LoadCompatibilityList();
     game_list->PopulateAsync(UISettings::values.game_dirs);
 }

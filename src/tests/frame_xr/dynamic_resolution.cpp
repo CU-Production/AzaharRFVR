@@ -1860,6 +1860,12 @@ TEST_CASE("Dynamic Resolution: Layer Depth has its own level", "[frame_xr]") {
                         {{title, kLevelDepth | kLevelSixty}, 5},
                         {{title, kLevelDepth | kLevelBfi | kLevelSixty}, 6}};
     CHECK(ParseStore(FormatStore(all)) == all);
+    // The levels with it from before JudgeByDsTime go; the others stay.
+    const std::string old = "D544514560BD0175 4\nD544514560BD0175 1 3d\nD544514560BD0175 1 bfi3d\n"
+                            "D544514560BD0175 3 603d\nD544514560BD0175 3 bfi603d\n"
+                            "D544514560BD0175 5 bfi60\n";
+    CHECK(ParseStore(old) ==
+          LevelList{{{title, 0}, 4}, {{title, kLevelBfi | kLevelSixty}, 5}});
 
     SetLevelStore({});
     setting.SetValue(setting_before);
@@ -2174,4 +2180,136 @@ TEST_CASE("Dynamic Resolution: the GPU busy timer follows it on the standalone h
 #else
     CHECK_FALSE(V::kGpuBusyWithDynamic);
 #endif
+}
+
+TEST_CASE("Dynamic Resolution: a DS game's failed step up from 1x is not tried again",
+          "[frame_xr]") {
+    // The XR Elite's log: 1x (drawn by the CPU) 1.8 ms behind, so 2x predicted at 7.2 ms by the
+    // pixels; at 2x with Layer Depth every release late.
+    const auto second = [](bool ds, int factor, bool fits) {
+        Second s = fits ? Second{1.0, 72, kQuestPeriod, 60, 60, 1.8, true} : Pressed72();
+        s.ds = ds;
+        s.factor = factor;
+        return s;
+    };
+    for (const bool ds : {false, true}) {
+        Controller c{true};
+        c.Start(1);
+        int seconds = 0;
+        while (c.Drop() == 1 && seconds < 60) {
+            c.Judge(second(ds, 1, true), 1);
+            seconds++;
+        }
+        REQUIRE(c.Drop() == 0); // up to 2x
+        int down = 0;
+        while (c.Drop() == 0 && down < 30) {
+            c.Judge(second(ds, 2, false), 1);
+            down++;
+        }
+        REQUIRE(c.Drop() == 1);
+        CHECK(c.LastStepFast() == Controller::Fast::Pressed);
+        // Another game tries it again after Controller::kRetryWait; a DS game not in the game,
+        // nor after a Load.
+        for (int i = 0; i < Controller::kRetryWait + 30; i++) {
+            c.Judge(second(ds, 1, true), 1);
+        }
+        CHECK(c.Drop() == (ds ? 1 : 0));
+        if (ds) {
+            c.Start(1, true);
+            CHECK(Run(c, second(ds, 1, true), Controller::kRetryWait + 30, 1) == 1);
+            c.Start(1, false); // another game
+            CHECK(Run(c, second(ds, 1, true), 40, 1) == 0);
+        }
+    }
+}
+
+TEST_CASE("Dynamic Resolution: a DS game over 1x is judged by its renderer's own time",
+          "[frame_xr]") {
+    // The XR Elite's log at 2x with Layer Depth: 90 display frames, 60 game frames, all of them
+    // drawn aside, and 10.2 ms from the submit to the fence, the wait for an image included.
+    const auto second = [](double real_ms, uint32_t display = 90, bool ds = true) {
+        Second s{1.0, display, 1000.0 / 90.0, 60, 60, 10.2, true};
+        s.late_releases = 60;
+        s.ds = ds;
+        s.depth = ds;
+        s.factor = 2;
+        if (real_ms > 0.0) {
+            JudgeByDsTime(s, 60, 60, static_cast<uint64_t>(real_ms * 60e6));
+        }
+        return s;
+    };
+    const auto drop = [](const Second& s) {
+        Controller c{true};
+        c.Start(0);
+        return Run(c, s, 30, 1);
+    };
+    CHECK(drop(second(0.0)) == 1);      // not timed: as it was
+    CHECK(drop(second(6.0)) == 0);      // done in time: stays
+    CHECK(drop(second(10.5)) == 1);     // the GPU is the limit
+    CHECK(drop(second(6.0, 70)) == 1);  // the headset misses frames
+    CHECK(drop(second(6.0, 90, false)) == 1); // another console: its own line
+
+    Second s{1.0, 90, 1000.0 / 90.0, 60, 60, 10.2, true};
+    s.ds = true;
+    JudgeByDsTime(s, 0, 0, 0); // 1x: drawn by the CPU
+    CHECK(s.gpu_ms == 10.2);
+    JudgeByDsTime(s, 60, 10, 60'000'000); // too few timed
+    CHECK(s.gpu_ms == 10.2);
+    JudgeByDsTime(s, 60, 65, 360'000'000); // more than one a frame
+    CHECK(s.gpu_frames == 60);
+    CHECK(s.gpu_ms == 6.0);
+}
+
+TEST_CASE("Dynamic Resolution: DS frames left out unseen are judged as if shown", "[frame_xr]") {
+    // AzaharVR (NdsDepth::SkipUnseen): the Quest 2's stuck seconds at 2x (18 display frames, 60
+    // game frames, 7.5 ms of the DS renderer's GPU time each), with 40 of them left out: 20 shown,
+    // all drawn aside, and the DS renderer's time down to 3.5 ms a frame (7.5 for the 20 drawn
+    // whole, about 1.5 for the others).
+    const auto stuck = [](uint32_t skipped, double gpu_ms_all) {
+        Second s{1.0, 18, 1000.0 / 72.0, 60 - skipped, 60, 10.6, true};
+        s.late_releases = 60 - skipped;
+        s.ds = true;
+        s.depth = true;
+        s.factor = 2;
+        JudgeByDsTime(s, 60, 60, static_cast<uint64_t>(gpu_ms_all * 60e6), skipped);
+        CountSkipped(s, skipped);
+        return s;
+    };
+    const Second without = stuck(0, 7.5);
+    const Second with = stuck(40, 3.5);
+    // the game's frames and the late ones as without leaving any out
+    CHECK(with.emu_frames == without.emu_frames);
+    CHECK(with.late_releases == without.late_releases);
+    CHECK(with.gpu_frames == 60);
+    // the GPU time is put on the 20 drawn whole: at least what they cost, never the lighter average
+    CHECK(with.gpu_ms == 10.5);
+    CHECK(with.gpu_ms >= without.gpu_ms);
+    // FastRules see the same second (starved, pressed), and Good sees no room
+    CHECK(FastRules::Starved(with) == FastRules::Starved(without));
+    CHECK(FastRules::Pressed(with) == FastRules::Pressed(without));
+    CHECK_FALSE(FastRules::Easy(with));
+    CHECK(FastRules::BudgetMs(with) == FastRules::BudgetMs(without));
+    // and step down as soon
+    const auto drop = [](const Second& s) {
+        Controller c{true};
+        c.Start(0);
+        return Run(c, s, 30, 1);
+    };
+    CHECK(drop(with) == drop(without));
+    CHECK(drop(with) == 1);
+
+    // none left out: as before
+    Second plain{1.0, 72, 1000.0 / 72.0, 60, 60, 2.0, true};
+    plain.ds = true;
+    Second same = plain;
+    JudgeByDsTime(plain, 60, 60, 360'000'000);
+    JudgeByDsTime(same, 60, 60, 360'000'000, 0);
+    CountSkipped(same, 0);
+    CHECK(same.gpu_ms == plain.gpu_ms);
+    CHECK(same.emu_frames == plain.emu_frames);
+    CHECK(same.late_releases == plain.late_releases);
+    // all of them left out (cannot be, kMostInRow): no division by none
+    Second all = plain;
+    JudgeByDsTime(all, 60, 60, 360'000'000, 60);
+    CHECK(all.gpu_ms == 360.0);
 }

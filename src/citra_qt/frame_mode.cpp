@@ -709,9 +709,10 @@ private:
         if (!window) {
             return;
         }
-        LOG_INFO(Frontend, "xr: window {} (visible {}, exposed {}, active {}, opacity {:.0f})",
+        LOG_INFO(Frontend,
+                 "xr: window {} (visible {}, exposed {}, active {}, minimized {}, opacity {:.0f})",
                  what, window->isVisible(), window->isExposed(), window->isActive(),
-                 window->opacity());
+                 window->windowStates().testFlag(Qt::WindowMinimized), window->opacity());
     }
 
     QPointer<QWindow> window;

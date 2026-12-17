@@ -737,7 +737,7 @@ std::vector<Row> AllRowsFor(Tab tab, const MenuModel& m, SettingsSection section
                 rows.push_back(row(Id::MetaSuperResolution, RowKind::Segmented,
                                    std::clamp(m.meta_super_resolution, 0, 2)));
             }
-            {
+            if (m.frame_gen_row) {
                 Row fg = row(Id::FrameGen, RowKind::Segmented, std::clamp(m.frame_gen, 0, 5));
                 if (m.frame_gen > 0) {
                     if (m.frame_gen_state == 2) {

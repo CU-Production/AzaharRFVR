@@ -146,6 +146,11 @@ struct Second {
     bool depth = false;
     /// Standalone headsets: a 3DS game (FloorDrop).
     bool n3ds = false;
+    /// Standalone headsets: a DS game. Its 1x is drawn by the CPU and the factors over it by the
+    /// GPU, which is made ready again at each step between the two (0.7 s of a frame on the XR
+    /// Elite): 1x's GPU time says nothing of 2x's, so a step up from it that fails is not tried
+    /// again in the game (Controller::FailedUp).
+    bool ds = false;
     /// FastRules::BudgetMs, filled by Controller::Judge (0: the display period).
     double budget_ms = 0.0;
     /// AzaharFrame frameblack (XrRules): the projection screens' pass this second, refreshes it
@@ -254,6 +259,32 @@ inline constexpr bool kFastSteps = false;
 inline constexpr int kStandaloneFloor3ds = 2;
 constexpr int FloorDrop(int base, int max_drop, bool n3ds) {
     return n3ds ? std::min(max_drop, std::max(0, base - kStandaloneFloor3ds)) : max_drop;
+}
+/// Standalone headsets: a DS game over 1x is judged by its renderer's own GPU time a frame, where
+/// that is timed (frame_cores ds_gl). The time from the submit to the fence (Second::gpu_ms) has the
+/// wait for a swapchain image in it for a picture drawn aside: 10-12 ms at 2x on the XR Elite with
+/// every display and game frame there, so the line stepped down to 1x. `frames` of them were drawn
+/// in the second, `timed` command buffers (one a frame or more) took `gpu_ns`.
+///
+/// `skipped` of the frames were drawn without the eyes' pictures (CountSkipped): the second's GPU
+/// time is put on the others, so what those leave out does not read as room (a little more than
+/// they cost, as the left-out frames' own work is put on them too).
+constexpr void JudgeByDsTime(Second& s, uint32_t frames, uint64_t timed, uint64_t gpu_ns,
+                             uint32_t skipped = 0) {
+    if (!s.ds || frames == 0 || timed < frames / 2 || gpu_ns == 0) {
+        return;
+    }
+    s.gpu_frames = std::min(frames, static_cast<uint32_t>(std::min<uint64_t>(timed, frames)));
+    const uint32_t whole = std::max(1u, std::min(s.gpu_frames, frames - std::min(skipped, frames)));
+    s.gpu_ms = static_cast<double>(gpu_ns) / 1e6 / whole;
+}
+/// A DS game drawn with Layer Depth over 1x on a headset that has fallen behind: `skipped` frames
+/// were drawn without the eyes' pictures and not shown, as one drawn before was still waiting to
+/// be shown (NdsDepth::SkipUnseen). The second is judged as without that: each is a game frame, and
+/// a late one (shown, it would have been drawn aside too, and replaced the one waiting).
+constexpr void CountSkipped(Second& s, uint32_t skipped) {
+    s.emu_frames += skipped;
+    s.late_releases += skipped;
 }
 /// Half the factor, rounded up (a starved second's step).
 constexpr int HalfFactor(int factor) {
@@ -561,7 +592,7 @@ public:
 private:
     void StepDone(bool down, int from_factor, double from_cost);
     void Measure(const Second& s, int factor);
-    bool FailedUp(int level);
+    bool FailedUp(int level, int factor);
     bool JudgeFast(const Second& s, int factor, int max_drop);
     int SettleSeconds() const {
         return fast ? FastRules::kSettle : kSettle;
@@ -571,6 +602,7 @@ private:
         xr_n = xr_next = 0;
     }
     bool fast = false;  ///< FastRules apply
+    bool ds = false;    ///< Second::ds, the last judged second's
     bool xr_window[XrRules::kWindow] = {}; ///< AzaharFrame frameblack: XrRules' pressed seconds
     int xr_n = 0, xr_next = 0;
     bool last_xr = false;
@@ -634,7 +666,8 @@ inline constexpr const char* kStoreFile = "dynamic-resolution.txt";
 inline constexpr int kRememberAfter = 60;
 /// AzaharFrame bfidr: a remembered level's key: the game's title ID, and whether it is the level
 /// with Black Frame Insertion asked for (kLevelBfi), at 60 FPS (kLevelSixty), both or neither.
-/// With Layer Depth (kLevelDepth) the words end in "3d", skipped the same way.
+/// With Layer Depth (kLevelDepth) the words end in "d", skipped the same way. Lines ending in "3d"
+/// are from before JudgeByDsTime, stepped down for a wait: left out.
 inline constexpr int kLevelBfi = 1, kLevelSixty = 2, kLevelDepth = 4;
 constexpr int LevelMode(bool bfi, bool sixty, bool depth = false) {
     return (bfi ? kLevelBfi : 0) | (sixty ? kLevelSixty : 0) | (depth ? kLevelDepth : 0);

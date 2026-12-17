@@ -823,6 +823,8 @@ struct MenuModel {
     int super_resolution_sharpness = 75; ///< 0..100% sharpness
     int meta_super_resolution = 0; ///< 0 Off, 1 Normal, 2 Quality (Meta Quest MQSR)
     bool has_meta_super_resolution = false; ///< True when XR_FB_composition_layer_settings is active
+    /// AzaharVR: Frame Generation's rows; not on the Quest and the XR Elite (FrameGenOffered)
+    bool frame_gen_row = true;
     int frame_gen = 0;            ///< 0 Off, 1 2x, 2 3x, 3 60, 4 90, 5 120 (LSFG)
     int frame_gen_flow = 75;      ///< 25..100% LSFG optical-flow scale
     int frame_gen_state = 0;      ///< FrameXr::Vis::FrameGenState (live status)

@@ -803,7 +803,8 @@ std::vector<StatsRow> Visuals::Impl::StatsRows() {
     in.meta_super_res = HasExtension("XR_FB_composition_layer_settings")
                             ? Settings::values.vr_meta_super_resolution.GetValue()
                             : 0u;
-    in.frame_gen_mode = Settings::values.vr_frame_gen.GetValue();
+    in.frame_gen_mode =
+        FrameGenModeIn(Settings::values.vr_frame_gen.GetValue(), FrameGenOfferedHere());
     in.frame_gen_state = GetFrameGenState();
     in.frame_gen_fps = GetFrameGenLiveStats();
     in.cpu_pct = cpu.Sample();
@@ -1514,8 +1515,9 @@ std::size_t Visuals::MaxLayers() const {
     return impl->max_layers;
 }
 
-void Visuals::SetScreensInProjection(bool on, float scale) { // AzaharFrame projscreen
-    impl->models.SetScreensMode(on, scale);
+void Visuals::SetScreensInProjection(bool on, float scale, bool diorama,
+                                     bool frame_gen) { // AzaharFrame projscreen
+    impl->models.SetScreensMode(on, scale, diorama, frame_gen);
 }
 
 ProjLayer Visuals::ProjectionScreens(Runtime& rt, const ProjScreens& screens) {

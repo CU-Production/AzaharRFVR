@@ -584,6 +584,11 @@ struct GbaEyes::Impl {
                 }
             }
         }
+        if (extract_layers) {
+            // AzaharVR: mGBA leaves a line that did not change as it is, and `row` with another
+            // line's layers in it: a still picture was cut up by the last line drawn.
+            game.scanlineDirty[y >> 5] |= 1u << (y & 31);
+        }
         SoftwareLine()(&game.d, y);
         if (extract_layers) {
             ExtractDioramaLine(game, y);
@@ -652,12 +657,20 @@ GbaEyes::~GbaEyes() {
 
 bool GbaEyes::Attach(mCore* game) {
     Detach();
-    if (game->platform(game) != mPLATFORM_GBA || game->videoLogger) {
+    // AzaharVR: why not, for a player's log: the picture is flat then, Diorama or not
+    const auto stopped = [](const char* why) {
+        LOG_WARNING(Core, "GbaEyes: no layers for Layer Depth and the 3D Diorama: {}", why);
         return false;
+    };
+    if (game->platform(game) != mPLATFORM_GBA) {
+        return stopped("not a GBA game");
+    }
+    if (game->videoLogger) {
+        return stopped("a video logger has the renderer");
     }
     GBAVideoRenderer* renderer = static_cast<GBA*>(game->board)->video.renderer;
     if (!renderer || renderer->drawScanline != SoftwareLine()) {
-        return false;
+        return stopped(renderer ? "something else draws the lines" : "no renderer");
     }
     std::scoped_lock lock{Impl::slots_mutex};
     for (auto& slot : Impl::slots) {
@@ -669,6 +682,8 @@ bool GbaEyes::Attach(mCore* game) {
             impl->gen3 = rom.rom && rom.romSize >= 0xB0 &&
                          IsGen3Pokemon({reinterpret_cast<const char*>(rom.rom) + 0xAC, 4});
             renderer->drawScanline = &Impl::Hook;
+            LOG_INFO(Core, "GbaEyes: the game's layers can be read{}",
+                     impl->gen3 ? " (a third-generation Pokemon game)" : "");
             return true;
         }
     }

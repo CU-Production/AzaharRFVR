@@ -63,12 +63,14 @@
 #include "frame_xr/test_switches.h" // AzaharFrame integ9: the switch file, live
 #include "frame_xr/toast_depth.h"   // AzaharFrame integ9: ScreenUse
 #include "frame_xr/ui_sound.h" // AzaharFrame menuux
+#include "frame_xr/vis/diorama_draw.h"
 #include "frame_xr/vis/frame_gen_logic.h"
 #include "video_core/vr_depth_shift.h" // AzaharVR holo
 #include "frame_xr/vis/layer_plan.h" // AzaharFrame vis
 #include "frame_xr/vis/proj_path.h"   // AzaharFrame projdef
 #include "frame_xr/vis/proj_screen.h" // AzaharFrame projscreen
 #include "frame_xr/vis/proj_screen_layer.h"
+#include "frame_xr/stall_watch.h" // AzaharVR stallwatch
 #include "frame_xr/watchdog.h"
 #include "frame_xr/xr_loader.h"
 #include "video_core/vr_gaze.h" // Eye-tracked top-screen gaze UV & dimmer
@@ -403,6 +405,7 @@ void Runtime::OnState(XrSessionState new_state) {
     auto& xr = Xr();
     const XrSessionState old_state = state.exchange(new_state);
     LOG_INFO(Frontend, "xr: session {} -> {}", StateName(old_state), StateName(new_state));
+    StallWatch::NoteState(StateName(new_state)); // AzaharVR stallwatch
     switch (new_state) {
     case XR_SESSION_STATE_READY: {
         XrSessionBeginInfo bi{XR_TYPE_SESSION_BEGIN_INFO};
@@ -491,6 +494,9 @@ bool Runtime::PollEvents() {
                 Immersive::OnRecentred(e.changeTime);
                 Vis::RecentreStats(); // AzaharFrame statspos: the stats in front of you again
                 Input::RequestReticleRezero(); // AzaharFrame mouse: Bottom Screen Reticle
+                if constexpr (Common::FrameProduct::kPc) {
+                    local_origin.Measure(e.changeTime); // AzaharVR pcfloor
+                }
             }
             break;
         }
@@ -505,6 +511,76 @@ bool Runtime::PollEvents() {
             break;
         }
     }
+}
+
+// AzaharVR pcfloor (local_origin.h): before the frame's first use of `local_space`.
+void Runtime::LevelLocalSpace(XrTime time) {
+    if (!local_origin.Measuring()) {
+        return; // measured, or not a PC
+    }
+    auto& xr = Xr();
+    const auto locate = [&](XrSpace space, XrSpace base, XrSpaceLocationFlags flags,
+                            XrPosef& pose) {
+        XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
+        if (!base || XR_FAILED(xr.xrLocateSpace(space, base, time, &loc)) ||
+            (loc.locationFlags & flags) != flags) {
+            return false;
+        }
+        pose = loc.pose;
+        return true;
+    };
+    constexpr XrSpaceLocationFlags kValid =
+        XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT;
+    constexpr XrSpaceLocationFlags kTracked =
+        kValid | XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT | XR_SPACE_LOCATION_POSITION_TRACKED_BIT;
+    const float was = local_origin.Raise(); // `local_space` is this much over the runtime's LOCAL
+    LocalOrigin::Head head;
+    head.time = time;
+    XrPosef pose{};
+    if (locate(view_space, local_space, kTracked, pose)) {
+        head.tracked = true;
+        head.at = {pose.position.x, pose.position.y + was, pose.position.z};
+        head.up = 1.0f - 2.0f * (pose.orientation.x * pose.orientation.x +
+                                 pose.orientation.z * pose.orientation.z);
+    }
+    XrPosef origin{};
+    if (locate(local_space, stage_space, kValid, origin)) {
+        head.origin_above_floor = origin.position.y - was;
+    }
+    const LocalOrigin::Result result = local_origin.Update(head);
+    if (result == LocalOrigin::Result::None) {
+        return;
+    }
+    const XrQuaternionf& q = pose.orientation;
+    LOG_INFO(Frontend,
+             "xr: LOCAL space: the head is at {:.2f}, {:.2f}, {:.2f}, turned {:.0f} degrees to the "
+             "left; its origin is {} over the runtime's floor; the scene's eye level is {:.2f} m "
+             "over its origin{}",
+             head.at[0], head.at[1], head.at[2],
+             std::atan2(2.0f * (q.x * q.z + q.w * q.y), 1.0f - 2.0f * (q.x * q.x + q.y * q.y)) *
+                 Immersive::Layout::kRadToDeg,
+             head.origin_above_floor ? fmt::format("{:.2f} m", *head.origin_above_floor)
+                                     : std::string{"(not known)"},
+             local_origin.Raise(), result == LocalOrigin::Result::Moved ? " from now on" : "");
+    if (result != LocalOrigin::Result::Moved) {
+        return;
+    }
+    XrReferenceSpaceCreateInfo rs{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
+    rs.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
+    rs.poseInReferenceSpace = {{0, 0, 0, 1}, {0, local_origin.Raise(), 0}};
+    XrSpace raised = XR_NULL_HANDLE;
+    if (const XrResult r = xr.xrCreateReferenceSpace(session, &rs, &raised); XR_FAILED(r)) {
+        LOG_ERROR(Frontend, "xr: xrCreateReferenceSpace: {}", ResultName(r));
+        local_origin.Settle(was);
+        return;
+    }
+    // The old space stays until the session ends: a layer built on it may still be sent.
+    retired_local_spaces.push_back(local_space);
+    local_space = raised;
+    // For the rest of the frontend this is a recentre, as of this frame.
+    Immersive::OnRecentred(time);
+    Vis::RecentreStats();
+    Input::RequestReticleRezero();
 }
 
 void Runtime::LocateViews(XrTime time) {
@@ -725,6 +801,36 @@ void Runtime::LogSummary(double seconds, double wait_avg_ms, double wait_max_ms,
                            "XR pass {:.2f} in {} draws; {:.0f} % of {:.2f} ms)",
                            emu_ms + pass_ms, emu_ms, emu_n, pass_ms, pass_n, pct, period_ms);
     }();
+    // AzaharVR: a DS game over 1x, its own GPU work (frame_cores ds_gl), which `busy` does not
+    // see: passes and what they store a game frame, its command buffers' GPU time, and how often
+    // the game's own picture was left out for the eyes'. Dynamic Resolution judges by that time on
+    // the standalone headsets (JudgeByDsTime).
+    const uint32_t ds_gl_frames = telemetry.ds_gl_frames.exchange(0);
+    const uint64_t ds_gl_ns = telemetry.ds_gl_gpu_ns.exchange(0);
+    const uint64_t ds_gl_timed = telemetry.ds_gl_gpu_buffers.exchange(0);
+    // Of them, drawn without the eyes' pictures and not shown (NdsDepth::SkipUnseen)
+    const uint32_t ds_gl_skipped = telemetry.ds_gl_skipped.exchange(0);
+    const std::string ds_gl = [&] {
+        const uint32_t n = ds_gl_frames;
+        const uint64_t passes = telemetry.ds_gl_passes.exchange(0);
+        const uint64_t stored = telemetry.ds_gl_store_bytes.exchange(0);
+        const uint64_t gpu_ns = ds_gl_ns;
+        const uint64_t gpu_n = ds_gl_timed;
+        const uint32_t eyes = telemetry.ds_gl_eyes_frames.exchange(0);
+        const uint32_t left_out = telemetry.ds_gl_flat_left_out.exchange(0);
+        if (n == 0) {
+            return std::string{};
+        }
+        const double per = static_cast<double>(n);
+        return fmt::format(
+            ", DS {}x a game frame: {:.1f} passes, {:.1f} MB stored, GPU {} over {} frames, own "
+            "picture's final pass left out in {} of {} frames with Layer Depth, {} left out unseen "
+            "(no eyes' pictures, not shown)",
+            telemetry.ds_gl_scale.load(), passes / per, stored / per / 1048576.0,
+            gpu_n ? fmt::format("{:.2f} ms ({} command buffers timed)", gpu_ns / 1e6 / per, gpu_n)
+                  : std::string{"not timed"},
+            n, left_out, eyes, ds_gl_skipped);
+    }();
     Vis::NoteXrSecond({seconds, frames, late[0], wait_max_ms, gpu_busy_pct}); // AzaharFrame vrvis
     // AzaharFrame menuux: Dynamic Resolution judges the second (the headset's frames).
     const auto gpu = VideoCore::DynamicResolution::TakeGpuSecond();
@@ -734,6 +840,7 @@ void Runtime::LogSummary(double seconds, double wait_avg_ms, double wait_max_ms,
     // AzaharFrame bfidr: and Black Frame Insertion's symptoms, while it flashed most of the second.
     dr_second.bfi = frames > 0 && bfi_second.flashing * 2 >= frames;
     dr_second.late_releases = std::max(late[0], late[1]);
+    DynamicResolution::CountSkipped(dr_second, ds_gl_skipped); // as if they had been shown
     dr_second.late_lit = bfi_second.late_lit;
     dr_second.end_frame_max_ms = bfi_second.end_max_ms;
     dr_second.screen_factor =
@@ -754,9 +861,11 @@ void Runtime::LogSummary(double seconds, double wait_avg_ms, double wait_max_ms,
     if constexpr (DynamicResolution::kFastSteps) { // standalone headsets
         const auto kind = GetCoreCapabilities().kind;
         dr_second.n3ds = kind == Common::AltCore::CoreKind::N3DS;
-        dr_second.depth = (kind == Common::AltCore::CoreKind::NDS ||
-                           kind == Common::AltCore::CoreKind::DSi) &&
-                          Settings::values.ds_layer_depth.GetValue() > 0;
+        dr_second.ds =
+            kind == Common::AltCore::CoreKind::NDS || kind == Common::AltCore::CoreKind::DSi;
+        dr_second.depth = dr_second.ds && Settings::values.ds_layer_depth.GetValue() > 0;
+        DynamicResolution::JudgeByDsTime(dr_second, ds_gl_frames, ds_gl_timed, ds_gl_ns,
+                                         ds_gl_skipped);
     }
     // AzaharFrame bfidr: the perf line's window, from the values taken above.
     const bool flashed = dr_second.bfi;
@@ -770,7 +879,7 @@ void Runtime::LogSummary(double seconds, double wait_avg_ms, double wait_max_ms,
         os.seconds = seconds;
         os.display_frames = frames;
         os.period_ms = dr_second.period_ms;
-        os.emu_frames = emu_frames;
+        os.emu_frames = dr_second.emu_frames; // with those left out unseen, as late_releases
         os.emu_gpu_ms = dr_second.emu_gpu_ms;
         os.xr_pass_ms = dr_second.xr_pass_ms;
         os.xr_draws = dr_second.xr_draws;
@@ -875,7 +984,7 @@ void Runtime::LogSummary(double seconds, double wait_avg_ms, double wait_max_ms,
              StateName(state.load()), screens_state.Live() ? "live" : "off", emu, window_presents,
              queue_wait_ms, emu_submit_ms, emu_submit_wait_ms, window_present_ms, alloc_ms, alloc_mib,
              worst.period_ms,
-             PhasesText(worst), eyes_mixed, frame_ends + builds + busy);
+             PhasesText(worst), eyes_mixed, frame_ends + builds + busy + ds_gl);
 }
 
 void Runtime::LogFlatSummary(double seconds) {
@@ -1026,6 +1135,8 @@ void Runtime::FrameLoop() {
                  *proj_forced ? "on" : "off", test_proj_scale);
     }
     Vis::PathChoice proj_choice; // AzaharFrame projdef
+    Vis::SayOnChange<std::pair<bool, bool>> diorama_said; ///< set, and with layers
+    Vis::SayOnChange<bool> frame_gen_said; ///< AzaharVR: a stored mode where it isn't offered
     Vis::ProjScreens proj;
     // The top screen's quads, sent instead while the projection layer has no image with it yet.
     struct TopFallback {
@@ -1164,6 +1275,7 @@ void Runtime::FrameLoop() {
             exit_requested = false;
             exit_deadline = Clock::time_point::max();
             loop_phase = "destroying the session";
+            Watchdog::Beat("destroying the session"); // AzaharVR stallwatch: not "events"
             DestroySession();
             if (stop) {
                 break;
@@ -1172,6 +1284,7 @@ void Runtime::FrameLoop() {
                 // AzaharFrame flat2: the instance goes with its session; VR again makes a new one,
                 // whose first session SteamVR gives the controllers to.
                 loop_phase = "destroying the XR instance";
+                Watchdog::Beat("destroying the XR instance"); // AzaharVR stallwatch
                 DestroyXrInstance();
             }
             if (!asked) {
@@ -1251,6 +1364,7 @@ void Runtime::FrameLoop() {
         mark = Clock::now();
         Watchdog::Beat("frame work (views, callbacks, controls, panels)");
 
+        LevelLocalSpace(fs.predictedDisplayTime); // AzaharVR pcfloor
         LocateViews(fs.predictedDisplayTime);
         phases.views_ms = Ms(Clock::now() - mark); // AzaharVR xreblue
 
@@ -1294,8 +1408,17 @@ void Runtime::FrameLoop() {
             Common::Diorama::Get().IsDioramaActive() && Common::Diorama::Get().mailbox.HasFrame();
         // AzaharVR: Frame Generation takes the projection path only while it can run (no
         // Lossless.dll or an unsupported GPU keeps the screens' own path). Turned off, its state
-        // goes back to Off, so turning it on again looks for the DLL again.
-        const bool frame_gen_setting = Settings::values.vr_frame_gen.GetValue() != 0;
+        // goes back to Off, so turning it on again looks for the DLL again. Where it isn't
+        // offered (the standalone headsets, frame_gen_logic.h) a stored mode is Off.
+        const uint32_t frame_gen_stored = Settings::values.vr_frame_gen.GetValue();
+        const bool frame_gen_setting =
+            Vis::FrameGenModeIn(frame_gen_stored, Vis::FrameGenOfferedHere()) != 0;
+        const bool frame_gen_ignored = frame_gen_stored != 0 && !frame_gen_setting;
+        if (frame_gen_said.Take(frame_gen_ignored) && frame_gen_ignored) {
+            LOG_INFO(Frontend, "xr: lsfg: Frame Generation is set ({}) but not offered on this "
+                     "headset ({}=1 offers it): off", frame_gen_stored,
+                     Vis::kFrameGenStandaloneSwitch);
+        }
         const Vis::FrameGenState fg_state = Vis::GetFrameGenState();
         if (!frame_gen_setting && fg_state != Vis::FrameGenState::Off) {
             Vis::SetFrameGenState(Vis::FrameGenState::Off);
@@ -1327,12 +1450,28 @@ void Runtime::FrameLoop() {
                          want_proj ? "the projection layer" : "quads",
                          Vis::PathWhyText(proj_choice.Why()));
             }
+            // AzaharVR: the Diorama's setting and whether the game's core gives it layers (the
+            // models' pass logs what it draws, controller_models.cpp).
+            const bool diorama_set = Common::Diorama::Get().IsDioramaActive() &&
+                                     core_caps.kind != Common::AltCore::CoreKind::N3DS;
+            if (diorama_said.Take({diorama_set, diorama_set && diorama_on})) {
+                LOG_INFO(Frontend,
+                         "xr: 3D Diorama: {} (the core {} layers, Internal Resolution {}x)",
+                         !diorama_set ? "off"
+                         : diorama_on ? "on, with the game's layers"
+                                      : "on, no layers from the game yet: the picture is flat",
+                         core_caps.layer_depth ? "can give" : "gives no",
+                         Settings::RunningGraphics().resolution_factor.GetValue());
+            }
         }
         if (ui) {
             ui->SetScreensInProjection(
                 want_proj,
                 Vis::ProjScaleFor(test_proj_scale, diorama_on,
-                                  Settings::RunningGraphics().resolution_factor.GetValue()));
+                                  Settings::RunningGraphics().resolution_factor.GetValue(),
+                                  Common::FrameProduct::kQuest),
+                proj_choice.ChosenFor() == Vis::PathWhy::Diorama,
+                proj_choice.ChosenFor() == Vis::PathWhy::FrameGen);
             ui->Frame(*this, info, ui_quads);
             phases.ui_input_ms = ui->split_ms[0]; // AzaharVR xreblue
             phases.ui_screens_ms = ui->split_ms[1];
@@ -2320,7 +2459,12 @@ void Runtime::FrameLoop() {
         // projb: here, before the screens' layers are counted (the slots and the layer budget
         // after them, flash2), so fallback quads count as screens.
         Vis::ProjLayer proj_layer;
+        const bool chroma_key = Settings::values.vr_background.GetValue() == ST::kBackgroundChromaKey;
+        const int key_color = static_cast<int>(Settings::values.vr_chroma_key_color.GetValue());
         if (proj_mode) {
+            if (Vis::PassCarriesKey(chroma_key, ImageLag::SteamVrRuntime(runtime_name))) {
+                proj.key = ST::KeyColor(key_color);
+            }
             proj_layer = ui->ProjectionScreens(*this, proj);
             if (proj.Any()) {
                 proj_screens_used = true; // projb: EnsureSwapchain waits for the pass
@@ -2541,13 +2685,12 @@ void Runtime::FrameLoop() {
         }
 #endif
         // AzaharVR passthrough: "Background: Chroma Key": a key-coloured quad behind everything
-        // (Virtual Desktop or OBS removes that colour), the first layer.
+        // (Virtual Desktop or OBS removes that colour), the first layer. Not where the projection
+        // layer has the colour itself (proj_path.h PassCarriesKey).
         Quad key_quad;
-        const bool key_shown =
-            fs.shouldRender &&
-            Settings::values.vr_background.GetValue() == ST::kBackgroundChromaKey &&
-            hud.KeyQuad(*this, static_cast<int>(Settings::values.vr_chroma_key_color.GetValue()),
-                        key_quad);
+        const bool key_in_layer = proj_layer.layer && proj_layer.keyed;
+        const bool key_shown = fs.shouldRender && Vis::KeyQuadWanted(chroma_key, key_in_layer) &&
+                               hud.KeyQuad(*this, key_color, key_quad);
         const XrCompositionLayerQuad key_layer =
             key_shown ? MakeQuad(view_space, key_quad) : XrCompositionLayerQuad{};
         if (fs.shouldRender) {
@@ -2636,7 +2779,7 @@ void Runtime::FrameLoop() {
             // AzaharVR pcpt: the square and the key quad count too (the square under the opaque
             // blend mode: AZAHARFRAME_XR_PASSTHROUGH_ALPHA), and Chroma Key is named.
             const int pt = (alpha_blend ? 1 : 0) + (models_layer ? 2 : 0) + (htc_pt_on ? 4 : 0) +
-                           (passthrough ? 8 : 0) + (key_shown ? 16 : 0);
+                           (passthrough ? 8 : 0) + (key_shown ? 16 : 0) + (key_in_layer ? 32 : 0);
             if (pt != logged_pt) {
                 logged_pt = pt;
                 const u32 bg = Settings::values.vr_background.GetValue();
@@ -2648,7 +2791,9 @@ void Runtime::FrameLoop() {
                          alpha_blend ? "alpha_blend" : "opaque",
                          models_layer ? "the models/screens layer"
                          : passthrough ? "the transparent square" : "none",
-                         key_shown ? ", key quad first" : "",
+                         key_shown      ? ", key quad first"
+                         : key_in_layer ? ", with the key colour in it"
+                                        : "",
                          passthrough && !alpha_blend ? " (alpha under the opaque blend mode)" : "");
             }
         }

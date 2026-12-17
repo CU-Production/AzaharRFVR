@@ -1521,7 +1521,11 @@ void VrUi::WatchPlacement(bool game_on) {
                 placement_file.Parse(text);
             }
         }
-        const auto saved = placement_file.Get(placement_title);
+        auto saved = placement_file.Get(placement_title);
+        if (const auto* rt = GetRuntime(); rt && saved && !rt->local_origin.Measuring() &&
+                                           !placement_file.FromEyes(placement_title)) {
+            saved = Rig::FromFloor(*saved, rt->local_origin.Raise()); // AzaharVR pcfloor
+        }
         const Rig::Slots slots = for_mode_keeping_free(saved.value_or(Rig::Slots{}));
         PutSlots(place, slots);
         SetScreenPlacement(place);
@@ -1560,7 +1564,10 @@ void VrUi::SavePlacement(const char* why) {
         return;
     }
     const Rig::Slots slots = SlotsOf(GetScreenPlacement());
-    placement_file.Set(placement_title, slots);
+    // AzaharVR pcfloor: "eyes" once this session's origin is measured.
+    const auto* rt = GetRuntime();
+    placement_file.Set(placement_title, slots,
+                       Common::FrameProduct::kPc && rt && !rt->local_origin.Measuring());
     WritePlacementFile();
     LogSlots(why, slots);
 }

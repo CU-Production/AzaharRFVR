@@ -202,6 +202,7 @@ struct NdsCore::Impl {
     bool depth_on_secondary = false; ///< what shows the game can
     /// The screens' pictures are one for each eye. It stays through a change of the renderer.
     std::array<bool, 2> shows_depth{};
+    std::function<bool()> picture_waiting; ///< SetPictureWaiting
     /// AzaharVR ds-follow3d: which screen has the 3D picture (Primary Screen: 3D Screen)
     Common::DsThreeD::Watch three_d_watch;
 
@@ -813,6 +814,7 @@ void NdsCore::RunFrame(FrameOutput& out) {
         out.rumble = 0.0f;
         out.metrics_changed = false;
         out.caps_changed = false;
+        out.unshown = false;
         impl->FlushPendingSaves(false);
         return;
     }
@@ -829,6 +831,7 @@ void NdsCore::RunFrame(FrameOutput& out) {
     out.rumble = 0.0f;
     out.metrics_changed = false;
     out.caps_changed = false;
+    out.unshown = false;
 
     if (!impl->loaded || !impl->nds) {
         return;
@@ -873,6 +876,7 @@ void NdsCore::RunFrame(FrameOutput& out) {
 
     const bool want_diorama = Common::Diorama::Get().IsDioramaActive();
     impl->ApplyRenderer();
+    impl->resolution.SetWaiting(impl->picture_waiting ? &impl->picture_waiting : nullptr);
     if (impl->stereo) {
         impl->stereo->SetExtractLayers(want_diorama);
     }
@@ -882,6 +886,9 @@ void NdsCore::RunFrame(FrameOutput& out) {
         if (impl->stereo->ExportDiorama(stack)) {
             Common::Diorama::Get().mailbox.Publish(stack);
         }
+    } else if (want_diorama && Common::Diorama::Get().mailbox.HasFrame()) {
+        // AzaharVR: over 1x: no layers from that renderer; the last ones would stay on view
+        Common::Diorama::Get().mailbox.Clear();
     }
     impl->WatchThreeDScreen();
 
@@ -889,6 +896,7 @@ void NdsCore::RunFrame(FrameOutput& out) {
     void* bot_fb = nullptr;
     const NdsDepth::Depth depth = impl->Depth();
     const bool hires = impl->resolution.GetScreens(out.primary, out.secondary); // over 1x
+    out.unshown = hires && impl->resolution.Unshown();
     if (!hires && impl->nds->GPU.GetFramebuffers(&top_fb, &bot_fb)) {
         if (top_fb) {
             out.primary.pixels = static_cast<const uint32_t*>(top_fb);
@@ -1322,6 +1330,10 @@ void NdsCore::SetDepthOn(uint32_t screens, bool by_slot) {
 
 void NdsCore::SetDepthOnSecondary(bool on) {
     impl->depth_on_secondary = on;
+}
+
+void NdsCore::SetPictureWaiting(std::function<bool()> waiting) {
+    impl->picture_waiting = std::move(waiting);
 }
 
 void NdsCore::SetDs3dDepth(uint32_t pct) {

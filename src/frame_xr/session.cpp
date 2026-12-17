@@ -771,6 +771,14 @@ bool Runtime::CreateSession() {
         DestroySession();
         return false;
     }
+    local_origin = {};
+    if constexpr (Common::FrameProduct::kPc) { // AzaharVR pcfloor
+        local_origin.Measure(0);
+        rs.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_STAGE; // optional: none is fine
+        if (XR_FAILED(xr.xrCreateReferenceSpace(session, &rs, &stage_space))) {
+            stage_space = XR_NULL_HANDLE;
+        }
+    }
 
     uint32_t format_count = 0;
     swapchain_format = VK_FORMAT_UNDEFINED;
@@ -876,7 +884,16 @@ void Runtime::DestroySession() {
     if (local_space && xr.xrDestroySpace) {
         xr.xrDestroySpace(local_space);
     }
-    view_space = local_space = XR_NULL_HANDLE;
+    if (stage_space && xr.xrDestroySpace) {
+        xr.xrDestroySpace(stage_space);
+    }
+    for (const XrSpace space : retired_local_spaces) {
+        if (xr.xrDestroySpace) {
+            xr.xrDestroySpace(space);
+        }
+    }
+    retired_local_spaces.clear();
+    view_space = local_space = stage_space = XR_NULL_HANDLE;
     if (session && xr.xrDestroySession) {
         IdleBeforeDestroy(vulkan.get(), queue_lock); // AzaharFrame kiu140: what the above released
         const XrResult r = xr.xrDestroySession(session);

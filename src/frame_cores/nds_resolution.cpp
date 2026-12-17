@@ -12,7 +12,6 @@
 #include "NDS.h"
 
 #include "common/logging/log.h"
-#include "frame_cores/ds_gl/ds_gl_sprite_tests.h"
 
 namespace FrameCores {
 
@@ -42,20 +41,10 @@ void DrawAhead(melonDS::NDS& nds) {
 
 } // namespace
 
-#ifdef AZAHARVR_QUEST
-// TEST BUILD ONLY: Internal Resolution 2x to 8x are ways of drawing the sprites
-// (ds_gl_sprite_tests.h), each at 2x. `max` is the setting: Dynamic Resolution changes nothing.
-void NdsResolution::SetFactor(uint32_t /*factor*/, uint32_t max) {
-    sprite_test = std::clamp(max, 1u, kMaxNdsScale);
-    wanted = std::min(sprite_test, 2u);
-    ceiling = wanted;
-}
-#else
 void NdsResolution::SetFactor(uint32_t factor, uint32_t max) {
     wanted = std::clamp(factor, 1u, kMaxNdsScale);
     ceiling = std::clamp(max, wanted, kMaxNdsScale);
 }
-#endif
 
 void NdsResolution::Fail(const std::string& why) {
     LOG_ERROR(Core, "NdsCore: Internal Resolution stays at 1x: {}", why);
@@ -83,16 +72,6 @@ void NdsResolution::Apply(melonDS::NDS& nds, bool threaded, const NdsDepth::Dept
     depth_on = depth.on;
     held = depth.on && depth_is_flat;
     const uint32_t to = Available() && !held ? wanted : 1;
-#ifdef AZAHARVR_QUEST // TEST BUILD ONLY: its programs are made again
-    if (to > 1 && static_cast<int>(sprite_test) != DsGl::g_sprite_test) {
-        DsGl::g_sprite_test = static_cast<int>(sprite_test);
-        if (hires) {
-            hires = nullptr;
-            scale = 1;
-            PutSoftware(nds, threaded);
-        }
-    }
-#endif
     if (to == scale && !leave) {
         if (!hires || hires->SetDepth(depth)) {
             return;

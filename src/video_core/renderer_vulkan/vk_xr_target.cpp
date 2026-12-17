@@ -677,6 +677,11 @@ void XrPresentTarget::EndFrame(u64 tick) {
     cv.notify_all();
 }
 
+bool XrPresentTarget::Waiting() {
+    std::scoped_lock lock{mutex};
+    return handoff.Waiting();
+}
+
 void XrPresentTarget::RunArm() {
     std::array<int32_t, kScreens> got{};
     {

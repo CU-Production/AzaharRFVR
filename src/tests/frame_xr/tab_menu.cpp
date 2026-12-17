@@ -5653,3 +5653,42 @@ TEST_CASE("Tab menu: Dim Amount drops down under Gaze-Dim Secondary Screen", "[f
     REQUIRE(at + 1 != on.end());
     CHECK(*(at + 1) == Id::GazeDimAmount);
 }
+
+// AzaharVR: Frame Generation's rows are left out where it isn't offered (the Quest and the XR
+// Elite: frame_gen_logic.h FrameGenOffered), with a mode stored from a copied config too.
+TEST_CASE("Tab menu: Frame Generation's rows only where it is offered", "[tabmenu][framegen]") {
+    MenuModel m = Sample();
+    CHECK(m.frame_gen_row); // the default: PC and the Frame
+    m.frame_gen = 4;        // Target 90
+    m.game_value[static_cast<std::size_t>(Id::FrameGen)] = true;
+    m.game_value[static_cast<std::size_t>(Id::FrameGenFlow)] = true;
+    const auto per_game = [&] {
+        return GameValueRows(m, Tab::Settings, SettingsSection::Graphics);
+    };
+    const auto drawn = [&](Id id) {
+        Drawn d;
+        MenuView v;
+        v.tab = Tab::Settings;
+        v.section = SettingsSection::Graphics;
+        for (float scroll = 0.0f; scroll <= 4000.0f; scroll += kRowH) {
+            v.scroll[static_cast<int>(Tab::Settings)] = scroll;
+            d.Draw(m, v);
+            for (const auto& h : d.menu.Hits()) {
+                if (h.t.id == id) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    CHECK(per_game() == std::vector<Id>{Id::FrameGen, Id::FrameGenFlow});
+    CHECK(drawn(Id::FrameGen));
+    CHECK(drawn(Id::ImportLosslessDll));
+    CHECK(drawn(Id::FrameGenFlow));
+    m.frame_gen_row = false;
+    CHECK(per_game().empty());
+    CHECK_FALSE(drawn(Id::FrameGen));
+    CHECK_FALSE(drawn(Id::ImportLosslessDll));
+    CHECK_FALSE(drawn(Id::FrameGenFlow));
+    CHECK(drawn(Id::FoveatedRendering)); // the rows after them still there
+}

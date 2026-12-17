@@ -1833,6 +1833,7 @@ void MenuPanel::BuildModel(const Host& host) {
             static_cast<int>(own.super_resolution_sharpness.GetValue());
         m.meta_super_resolution = static_cast<int>(v.vr_meta_super_resolution.GetValue());
         m.has_meta_super_resolution = FrameXr::HasExtension("XR_FB_composition_layer_settings");
+        m.frame_gen_row = Vis::FrameGenOfferedHere();
         m.frame_gen = static_cast<int>(v.vr_frame_gen.GetValue());
         m.frame_gen_flow = static_cast<int>(v.vr_frame_gen_flow.GetValue());
         m.frame_gen_state = static_cast<int>(Vis::GetFrameGenState());
