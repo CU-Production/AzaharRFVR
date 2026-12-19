@@ -141,8 +141,8 @@ public class AzaharVrActivity extends Activity {
 
         // The games, saves and settings are in the shared AzaharVR folder: the first start waits for
         // the answer, so that it does not begin in another folder.
-        // The XR Elite draws a 2D page over a VR app flat on the view, with no working controls: it
-        // starts without the access instead, and the player allows it in the headset's settings.
+        // On the XR Elite and PICO builds, don't wait for a separate Android settings activity
+        // before starting VR. Use app-specific storage until shared access is granted.
         if (noPagesInVr()) {
             startNative();
             return;
@@ -210,7 +210,7 @@ public class AzaharVrActivity extends Activity {
         }
     }
 
-    // Set in the XR Elite's manifest (build-apk.sh).
+    // Set in the XR Elite and PICO manifests (build-apk.sh).
     private boolean noPagesInVr() {
         try {
             final Bundle data = getPackageManager().getApplicationInfo(getPackageName(),

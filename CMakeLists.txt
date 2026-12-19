@@ -204,6 +204,13 @@ option(AZAHARVR_QUEST "Build Azahar VR for Meta Quest (Android standalone)" ${AN
 if (AZAHARVR_QUEST)
     add_compile_definitions(AZAHARVR_QUEST)
 endif()
+option(AZAHARVR_PICO "Enable PICO support in the standalone Android frontend" OFF)
+if (AZAHARVR_PICO)
+    if (NOT ANDROID OR NOT AZAHARVR_QUEST)
+        message(FATAL_ERROR "AZAHARVR_PICO requires the standalone Android frontend")
+    endif()
+    add_compile_definitions(AZAHARVR_PICO)
+endif()
 # AzaharVR: the PC VR build ("Azahar VR": Linux x86-64 and Windows). On for anything but the
 # Steam Frame's aarch64 Linux (and Quest Android): the product name, the data folder (azahar-vr)
 # and the test-switch folder (AzaharVR). The define is only added when it is on, so the Frame's

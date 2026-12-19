@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
-# Wireless & USB ADB helper for Azahar VR on Meta Quest / standalone Android XR headsets.
+# Wireless & USB ADB helper for Azahar VR on standalone Android XR headsets.
 set -euo pipefail
 
-PKG="${AZAHAR_ANDROID_PKG:-org.azaharvr.quest}"
+FLAVOR="${AZAHAR_ANDROID_FLAVOR:-quest}"
+DEFAULT_PKG=org.azaharvr.quest
+if [[ "$FLAVOR" == pico ]]; then
+    DEFAULT_PKG=org.azaharvr.pico
+fi
+PKG="${AZAHAR_ANDROID_PKG:-$DEFAULT_PKG}"
 ACT="${AZAHAR_ANDROID_ACT:-org.azaharvr.quest.AzaharVrActivity}"
-IP_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/azahar-quest-adb-ip"
+IP_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/azahar-$FLAVOR-adb-ip"
 PORT="${QUEST_ADB_PORT:-5555}"
 
 pick_serial() {
@@ -36,7 +41,7 @@ pick_serial() {
             fi
         fi
     fi
-    echo "error: no Quest device connected over Wi-Fi or USB (plug in USB and run '$0 wifi')" >&2
+    echo "error: no authorized Android XR device; connect USB and accept its debugging prompt" >&2
     return 1
 }
 

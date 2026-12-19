@@ -199,7 +199,8 @@ Actions::~Actions() {
 }
 
 bool Actions::Create(XrInstance instance, bool has_frame_controller, bool has_focus3,
-                     bool has_touch_plus) {
+                     bool has_touch_plus, [[maybe_unused]] bool has_pico,
+                     [[maybe_unused]] bool has_pico_ultra) {
     Destroy();
     impl_ = new Impl;
     Impl& s = *impl_;
@@ -388,6 +389,35 @@ bool Actions::Create(XrInstance instance, bool has_frame_controller, bool has_fo
     } else {
         Suggest(instance, kTouch, touch_bindings);
     }
+#ifdef AZAHARVR_PICO
+    // PICO's two-hand profiles expose the same button/axis paths as the Touch baseline.
+    // Unknown profiles already use the Touch scheme, including the dual-stick menu shortcut.
+    const auto suggest_pico = [&](const char* profile) {
+        if (Suggest(instance, profile, with_haptic(touch_bindings))) {
+            s.haptic_bound = s.haptic_bound || s.haptic != XR_NULL_HANDLE;
+        } else {
+            Suggest(instance, profile, touch_bindings);
+        }
+    };
+    if (has_pico) {
+        for (const char* profile : {"/interaction_profiles/bytedance/pico4_controller",
+                                    "/interaction_profiles/bytedance/pico_neo3_controller"}) {
+            suggest_pico(profile);
+        }
+    }
+    if (has_pico_ultra) {
+        suggest_pico("/interaction_profiles/bytedance/pico_ultra_controller_bd");
+    }
+
+    // Runtimes that expose only a generic controller can still point, select and open the menu.
+    Suggest(instance, "/interaction_profiles/khr/simple_controller",
+            {{s.aim_pose, path("/user/hand/left/input/aim/pose")},
+             {s.aim_pose, path("/user/hand/right/input/aim/pose")},
+             {s.trigger, path("/user/hand/left/input/select/click")},
+             {s.trigger, path("/user/hand/right/input/select/click")},
+             {s.menu, path("/user/hand/left/input/menu/click")},
+             {s.menu, path("/user/hand/right/input/menu/click")}});
+#endif
 #if defined(AZAHARVR_PC) || defined(AZAHARVR_QUEST)
     if (has_touch_plus) {
         constexpr const char* kTouchPlus = "/interaction_profiles/meta/touch_controller_plus";

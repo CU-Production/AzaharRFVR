@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Packages libazahar_quest.so + Qt 6 Android arm64-v8a + Khronos OpenXR loader into a signed APK.
-# AZAHAR_ANDROID_FLAVOR: quest (default), or xrelite for the VIVE XR Elite (Android 10 and newer,
-# built with ANDROID_PLATFORM=android-29).
+# AZAHAR_ANDROID_FLAVOR: quest (default), xrelite for the VIVE XR Elite, or pico for PICO Space Pro.
 # AZAHAR_VERSION: the version, as 1.5.0 (default 0.0.0). AZAHAR_UNSIGNED=1: aligned, not signed (CI;
 # the release key is never there). AZAHAR_RELEASE=1: no controller models go in.
 set -euo pipefail
@@ -12,6 +11,7 @@ FLAVOR="${AZAHAR_ANDROID_FLAVOR:-quest}"
 case "$FLAVOR" in
     quest) MIN_SDK=32; APK_NAME=azahar-vr-quest.apk ;;
     xrelite) MIN_SDK=29; APK_NAME=azahar-vr-xr-elite.apk ;;
+    pico) MIN_SDK=32; APK_NAME=azahar-vr-pico.apk ;;
     *) echo "error: unknown AZAHAR_ANDROID_FLAVOR: $FLAVOR" >&2; exit 1 ;;
 esac
 BUILD_DIR="${AZAHAR_QUEST_BUILD_DIR:-/tmp/azahar-$FLAVOR-build}"
@@ -140,6 +140,21 @@ if [[ "$FLAVOR" == xrelite ]]; then
         echo "error: the XR Elite manifest was not made right" >&2
         exit 1
     fi
+elif [[ "$FLAVOR" == pico ]]; then
+    # Keep the Java/JNI class names, but use a distinct application ID for side-by-side installs.
+    sed -i \
+        -e 's/package="org.azaharvr.quest"/package="org.azaharvr.pico"/' \
+        -e '/android.hardware.vr.headtracking/s/android:required="true"/android:required="false"/' \
+        -e 's/android:name="\.AzaharVrActivity"/android:name="org.azaharvr.quest.AzaharVrActivity"/' \
+        -e 's/android:name="\.UpdateInstaller/android:name="org.azaharvr.quest.UpdateInstaller/' \
+        -e '/org.khronos.openxr.permission.OPENXR_SYSTEM/a\    <uses-permission android:name="android.permission.VIBRATE" />' \
+        -e 's/Meta Quest Horizon OS metadata/PICO OpenXR metadata/' \
+        -e '/com.oculus.supportedDevices/d' \
+        -e 's#^\( *\)<meta-data android:name="com.oculus.vr.focusaware".*#\1<meta-data android:name="pvr.app.type" android:value="vr" />\n\1<meta-data android:name="pvr.sdk.version" android:value="OpenXR" />\n\1<meta-data android:name="pxr.sdk.version_code" android:value="590" />\n\1<meta-data android:name="org.azaharvr.NO_PAGES_IN_VR" android:value="true" />#' \
+        -e '/com.oculus.feature.PASSTHROUGH/d' \
+        -e 's#^\( *\)<category android:name="com.oculus.intent.category.VR" />#\1<category android:name="org.khronos.openxr.intent.category.IMMERSIVE_HMD" />#' \
+        -e '/com.htc.intent.category.VRAPP/d' \
+        "$MANIFEST"
 fi
 
 echo "[4/5] Linking APK resources & packaging..."
@@ -157,7 +172,11 @@ echo "[4/5] Linking APK resources & packaging..."
 cp "$STAGE/dex/classes.dex" "$STAGE/apk/"
 (cd "$STAGE/apk" && zip -q -r -u "$STAGE/unaligned.apk" classes.dex lib)
 
-"$BUILD_TOOLS/zipalign" -f -p 4 "$STAGE/unaligned.apk" "$STAGE/aligned.apk"
+if [[ "$FLAVOR" == pico ]]; then
+    "$BUILD_TOOLS/zipalign" -f -P 16 4 "$STAGE/unaligned.apk" "$STAGE/aligned.apk"
+else
+    "$BUILD_TOOLS/zipalign" -f -p 4 "$STAGE/unaligned.apk" "$STAGE/aligned.apk"
+fi
 
 if [[ -n "${AZAHAR_UNSIGNED:-}" ]]; then
     cp "$STAGE/aligned.apk" "$OUT_APK"

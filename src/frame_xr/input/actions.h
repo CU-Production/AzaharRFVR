@@ -33,12 +33,13 @@ public:
     /// and before xrAttachSessionActionSets (Attach does that). `has_frame_controller` is whether
     /// kFrameControllerExtension was enabled. Returns false when an action could not be made.
     /// AzaharVR: `has_focus3` is whether XR_HTC_vive_focus3_controller_interaction was enabled,
-    /// and `has_touch_plus` is whether XR_META_touch_controller_plus was enabled.
+    /// and `has_touch_plus` is whether XR_META_touch_controller_plus was enabled. `has_pico`
+    /// and `has_pico_ultra` indicate that those ByteDance controller extensions were enabled.
     /// PC builds (AZAHARVR_PC) also suggest the Index and Vive Focus 3 bindings and read the
     /// Index trackpads; standalone Quest builds (AZAHARVR_QUEST) also suggest Touch Plus and
     /// Focus 3; the Frame's build makes exactly the actions and suggestions it did.
     bool Create(XrInstance instance, bool has_frame_controller, bool has_focus3 = false,
-                bool has_touch_plus = false);
+                bool has_touch_plus = false, bool has_pico = false, bool has_pico_ultra = false);
 
     /// AzaharVR: the interaction profile the runtime uses for the right controller (else the left
     /// one), as a path ("/interaction_profiles/oculus/touch_controller"); empty for none. Call

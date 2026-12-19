@@ -328,7 +328,9 @@ bool VrUi::Create(Runtime& rt) {
     }
     actions_ok = actions.Create(rt.instance, rt.HasExtension(Input::Actions::kFrameControllerExtension),
                                 rt.HasExtension("XR_HTC_vive_focus3_controller_interaction"),
-                                rt.HasExtension(XR_META_TOUCH_CONTROLLER_PLUS_EXTENSION_NAME)); // AzaharVR
+                                rt.HasExtension(XR_META_TOUCH_CONTROLLER_PLUS_EXTENSION_NAME),
+                                rt.HasExtension(XR_BD_CONTROLLER_INTERACTION_EXTENSION_NAME),
+                                rt.HasExtension(XR_BD_ULTRA_CONTROLLER_INTERACTION_EXTENSION_NAME));
     cylinder_ok = rt.HasExtension(XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME); // AzaharFrame curve
     if (actions_ok) {
         actions_ok = actions.Attach(rt.session);
